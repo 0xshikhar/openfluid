@@ -1,0 +1,62 @@
+module OpenFluid.Types where
+
+import DA.Time
+
+data StreamStatus
+  = StreamActive
+  | StreamPaused
+  | StreamCancelled
+  | StreamCompleted
+  | StreamLiquidated
+  deriving (Eq, Show)
+
+data ComparisonOp
+  = GreaterThan
+  | LessThan
+  | EqualTo
+  deriving (Eq, Show)
+
+data TriggerType
+  = OracleThreshold (Text, ComparisonOp, Decimal)
+  | TimeBased (Time, Optional Time)
+  | MilestoneBased (ContractId MilestoneRecord)
+  | ManualApproval ([Party], Int)
+  deriving (Eq, Show)
+
+data TriggerAction
+  = StartStream
+  | StopStream
+  | SetFlowRate Decimal
+  deriving (Eq, Show)
+
+elapsedSeconds : Time -> Time -> Decimal
+elapsedSeconds later earlier =
+  intToDecimal (convertRelTimeToMicroseconds (later `subTime` earlier)) / 1_000_000.0
+
+template OraclePrice
+  with
+    oracle    : Party
+    feedKey   : Text
+    price     : Decimal
+    updatedAt : Time
+    observers : [Party]
+  where
+    signatory oracle
+    observer observers
+
+    nonconsuming choice GetPrice : Decimal
+      controller oracle
+      do
+        return price
+
+template MilestoneRecord
+  with
+    streamId    : Text
+    milestone   : Text
+    completedBy : Party
+    approvedBy  : Party
+    completedAt : Time
+    observers   : [Party]
+  where
+    signatory completedBy, approvedBy
+    observer observers

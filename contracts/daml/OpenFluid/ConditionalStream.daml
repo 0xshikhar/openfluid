@@ -1,0 +1,191 @@
+module OpenFluid.ConditionalStream where
+
+import OpenFluid.Compliance
+import OpenFluid.StreamToken
+import OpenFluid.Types
+
+depositBufferSeconds : Decimal = 14400.0
+
+compareDecimal : ComparisonOp -> Decimal -> Decimal -> Bool
+compareDecimal op left right =
+  case op of
+    GreaterThan -> left > right
+    LessThan -> left < right
+    EqualTo -> left == right
+
+template ConditionalStream
+  with
+    streamId         : Text
+    sender           : Party
+    receiver         : Party
+    operator         : Party
+    asset            : Text
+    flowRate         : Decimal
+    startTime        : Time
+    endTime          : Optional Time
+    deposit          : Decimal
+    status           : StreamStatus
+    triggerType      : TriggerType
+    oracleRef        : Optional (ContractId OraclePrice)
+    milestoneRef     : Optional (ContractId MilestoneRecord)
+    complianceRef    : Optional (ContractId Compliance)
+    senderTokenCid   : ContractId StreamToken
+    receiverTokenCid : ContractId StreamToken
+    pausedAt         : Optional Time
+  where
+    signatory sender, operator
+    observer receiver
+
+    ensure flowRate > 0.0 && deposit >= flowRate * depositBufferSeconds
+
+    nonconsuming choice CheckTrigger : Bool
+      controller operator
+      do
+        now <- getTime
+        validTrigger <- case triggerType of
+          OracleThreshold (_oracleKey, op, target) ->
+            case oracleRef of
+              Some oracleCid -> do
+                oracle <- fetch oracleCid
+                return (compareDecimal op oracle.price target)
+              None -> return False
+          TimeBased (activateAt, deactivateAt) ->
+            let withinWindow = case deactivateAt of
+                  Some deactivateAtTime -> now < deactivateAtTime
+                  None -> True
+            in return (now >= activateAt && withinWindow)
+          MilestoneBased _ ->
+            case milestoneRef of
+              Some milestoneCid -> do
+                _milestone <- fetch milestoneCid
+                return True
+              None -> return False
+          ManualApproval (approvers, requiredCount) ->
+            return (requiredCount > 0 && requiredCount <= length approvers)
+
+        complianceOk <- case complianceRef of
+          Some ref -> exercise ref CheckValid
+          None -> return True
+
+        return (validTrigger && complianceOk)
+
+    nonconsuming choice CheckAndActivate : ContractId ConditionalStream
+      controller operator
+      do
+        now <- getTime
+        validTrigger <- case triggerType of
+          OracleThreshold (_oracleKey, op, target) ->
+            case oracleRef of
+              Some oracleCid -> do
+                oracle <- fetch oracleCid
+                return (compareDecimal op oracle.price target)
+              None -> return False
+          TimeBased (activateAt, deactivateAt) ->
+            let withinWindow = case deactivateAt of
+                  Some deactivateAtTime -> now < deactivateAtTime
+                  None -> True
+            in return (now >= activateAt && withinWindow)
+          MilestoneBased _ ->
+            case milestoneRef of
+              Some milestoneCid -> do
+                _milestone <- fetch milestoneCid
+                return True
+              None -> return False
+          ManualApproval (approvers, requiredCount) ->
+            return (requiredCount > 0 && requiredCount <= length approvers)
+
+        complianceOk <- case complianceRef of
+          Some ref -> exercise ref CheckValid
+          None -> return True
+
+        assert (validTrigger && complianceOk)
+        now <- getTime
+        assert (status == StreamPaused || status == StreamCancelled)
+        newSenderTokenCid <- exercise senderTokenCid (UpdateFlowRate (negate flowRate))
+        newReceiverTokenCid <- exercise receiverTokenCid (UpdateFlowRate flowRate)
+        create this with
+          status = StreamActive
+          startTime = now
+          pausedAt = None
+          senderTokenCid = newSenderTokenCid
+          receiverTokenCid = newReceiverTokenCid
+
+    choice ActivateStream : ContractId ConditionalStream
+      controller operator
+      do
+        active <- exercise self CheckTrigger
+        assert active
+        now <- getTime
+        assert (status == StreamPaused || status == StreamCancelled)
+        newSenderTokenCid <- exercise senderTokenCid (UpdateFlowRate (negate flowRate))
+        newReceiverTokenCid <- exercise receiverTokenCid (UpdateFlowRate flowRate)
+        create this with
+          status = StreamActive
+          startTime = now
+          pausedAt = None
+          senderTokenCid = newSenderTokenCid
+          receiverTokenCid = newReceiverTokenCid
+
+    choice PauseStream : ContractId ConditionalStream
+      controller sender
+      do
+        assert (status == StreamActive)
+        now <- getTime
+        newSenderTokenCid <- exercise senderTokenCid (UpdateFlowRate flowRate)
+        newReceiverTokenCid <- exercise receiverTokenCid (UpdateFlowRate (negate flowRate))
+        create this with
+          status = StreamPaused
+          pausedAt = Some now
+          senderTokenCid = newSenderTokenCid
+          receiverTokenCid = newReceiverTokenCid
+
+    choice ResumeStream : ContractId ConditionalStream
+      controller sender
+      do
+        assert (status == StreamPaused)
+        active <- exercise self CheckTrigger
+        assert active
+        newSenderTokenCid <- exercise senderTokenCid (UpdateFlowRate (negate flowRate))
+        newReceiverTokenCid <- exercise receiverTokenCid (UpdateFlowRate flowRate)
+        create this with
+          status = StreamActive
+          pausedAt = None
+          senderTokenCid = newSenderTokenCid
+          receiverTokenCid = newReceiverTokenCid
+
+    choice AdjustRate : ContractId ConditionalStream
+      with
+        newFlowRate    : Decimal
+        additionalDepo : Decimal
+      controller operator
+      do
+        assert (status == StreamActive)
+        assert (newFlowRate > 0.0)
+        assert (deposit + additionalDepo >= newFlowRate * depositBufferSeconds)
+        let delta = newFlowRate - flowRate
+        newSenderTokenCid <- exercise senderTokenCid (UpdateFlowRate (negate delta))
+        newReceiverTokenCid <- exercise receiverTokenCid (UpdateFlowRate delta)
+        create this with
+          flowRate = newFlowRate
+          deposit = deposit + additionalDepo
+          senderTokenCid = newSenderTokenCid
+          receiverTokenCid = newReceiverTokenCid
+
+    choice CancelStream : ()
+      with
+        canceller : Party
+      controller canceller
+      do
+        assert (canceller == sender || canceller == receiver || canceller == operator)
+        case status of
+          StreamActive -> do
+            _ <- exercise senderTokenCid (UpdateFlowRate flowRate)
+            _ <- exercise receiverTokenCid (UpdateFlowRate (negate flowRate))
+            archive self
+            return ()
+          StreamPaused -> do
+            archive self
+            return ()
+          _ -> do
+            archive self
+            return ()

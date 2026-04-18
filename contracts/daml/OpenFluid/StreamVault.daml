@@ -1,0 +1,85 @@
+module OpenFluid.StreamVault where
+
+import OpenFluid.StreamToken
+import OpenFluid.Types
+
+template StreamVault
+  with
+    vaultId      : Text
+    depositor    : Party
+    beneficiary  : Party
+    operator     : Party
+    asset        : Text
+    totalAmount  : Decimal
+    vestingStart : Time
+    vestingEnd   : Time
+    cliffTime    : Optional Time
+    cliffAmount  : Optional Decimal
+    released     : Decimal
+    status       : StreamStatus
+    tokenCid     : ContractId StreamToken
+  where
+    signatory depositor, operator
+    observer beneficiary
+
+    ensure totalAmount > 0.0 && vestingEnd > vestingStart && released >= 0.0
+
+    nonconsuming choice ComputeVested : Decimal
+      controller beneficiary
+      do
+        now <- getTime
+        if now < vestingStart
+          then return 0.0
+          else case cliffTime of
+            Some ct -> if now < ct then return 0.0 else do
+              let cliffReleased = case cliffAmount of Some ca -> ca; None -> 0.0
+              let baseAmount = totalAmount - cliffReleased
+              let elapsed = elapsedSeconds now vestingStart
+              let duration = elapsedSeconds vestingEnd vestingStart
+              let linearVested = if elapsed >= duration then baseAmount else baseAmount * (elapsed / duration)
+              return (cliffReleased + linearVested)
+            None -> do
+              let cliffReleased = case cliffAmount of Some ca -> ca; None -> 0.0
+              let baseAmount = totalAmount - cliffReleased
+              let elapsed = elapsedSeconds now vestingStart
+              let duration = elapsedSeconds vestingEnd vestingStart
+              let linearVested = if elapsed >= duration then baseAmount else baseAmount * (elapsed / duration)
+              return (cliffReleased + linearVested)
+
+    choice ClaimVested : ContractId StreamVault
+      controller beneficiary
+      do
+        now <- getTime
+        totalVested <- if now < vestingStart
+          then return 0.0
+          else case cliffTime of
+            Some ct -> if now < ct then return 0.0 else do
+              let cliffReleased = case cliffAmount of Some ca -> ca; None -> 0.0
+              let baseAmount = totalAmount - cliffReleased
+              let elapsed = elapsedSeconds now vestingStart
+              let duration = elapsedSeconds vestingEnd vestingStart
+              let linearVested = if elapsed >= duration then baseAmount else baseAmount * (elapsed / duration)
+              return (cliffReleased + linearVested)
+            None -> do
+              let cliffReleased = case cliffAmount of Some ca -> ca; None -> 0.0
+              let baseAmount = totalAmount - cliffReleased
+              let elapsed = elapsedSeconds now vestingStart
+              let duration = elapsedSeconds vestingEnd vestingStart
+              let linearVested = if elapsed >= duration then baseAmount else baseAmount * (elapsed / duration)
+              return (cliffReleased + linearVested)
+        let claimable = totalVested - released
+        assert (claimable > 0.0)
+        newTokenCid <- exercise tokenCid Settle
+        let newReleased = released + claimable
+        let newStatus = if newReleased >= totalAmount then StreamCompleted else status
+        create this with
+          released = newReleased
+          status = newStatus
+          tokenCid = newTokenCid
+
+    choice RevokeVault : ()
+      with reason : Text
+      controller depositor
+      do
+        archive self
+        return ()

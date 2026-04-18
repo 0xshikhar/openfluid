@@ -1,0 +1,221 @@
+module OpenFluid.StreamAgreement where
+
+import OpenFluid.Types
+import OpenFluid.StreamToken
+import OpenFluid.Compliance
+
+depositBufferSeconds : Decimal = 14400.0
+warningBufferSeconds : Decimal = 3600.0
+
+complianceAllows : Compliance -> Party -> Party -> Decimal -> Bool
+complianceAllows compliance sender receiver rate =
+  let counterpartiesAllowed = case compliance.allowedCounterparties of
+        [] -> True
+        parties -> sender `elem` parties && receiver `elem` parties
+      flowAllowed = case compliance.maxFlowRatePerSec of
+        Some cap -> rate <= cap
+        None -> True
+  in counterpartiesAllowed && flowAllowed
+
+template StreamProposal
+  with
+    streamId         : Text
+    sender           : Party
+    receiver         : Party
+    operator         : Party
+    asset            : Text
+    flowRate         : Decimal
+    startTime        : Time
+    endTime          : Optional Time
+    deposit          : Decimal
+    complianceRef    : Optional (ContractId Compliance)
+    senderTokenCid   : ContractId StreamToken
+    receiverTokenCid : ContractId StreamToken
+  where
+    signatory sender
+    observer operator, receiver
+
+    ensure flowRate > 0.0 && deposit >= flowRate * depositBufferSeconds
+
+    choice AcceptProposal : ContractId StreamAgreement
+      controller operator
+      do
+        now <- getTime
+        valid <- case complianceRef of
+          Some ref -> do
+            compliance <- fetch ref
+            approved <- exercise ref CheckValid
+            flowApproved <- exercise ref CheckFlowRate with
+              flowRate = flowRate
+            return (approved && flowApproved && complianceAllows compliance sender receiver flowRate)
+          None -> return True
+        assert valid
+        newSenderTokenCid <- exercise senderTokenCid (UpdateFlowRate (negate flowRate))
+        newReceiverTokenCid <- exercise receiverTokenCid (UpdateFlowRate flowRate)
+        create StreamAgreement with
+          streamId = streamId
+          sender = sender
+          receiver = receiver
+          operator = operator
+          asset = asset
+          flowRate = flowRate
+          startTime = now
+          endTime = endTime
+          deposit = deposit
+          status = StreamActive
+          complianceRef = complianceRef
+          senderTokenCid = newSenderTokenCid
+          receiverTokenCid = newReceiverTokenCid
+          pausedAt = None
+
+    choice WithdrawProposal : ()
+      controller sender
+      do
+        archive self
+        return ()
+
+template StreamAgreement
+  with
+    streamId         : Text
+    sender           : Party
+    receiver         : Party
+    operator         : Party
+    asset            : Text
+    flowRate         : Decimal
+    startTime        : Time
+    endTime          : Optional Time
+    deposit          : Decimal
+    status           : StreamStatus
+    complianceRef    : Optional (ContractId Compliance)
+    senderTokenCid   : ContractId StreamToken
+    receiverTokenCid : ContractId StreamToken
+    pausedAt         : Optional Time
+  where
+    signatory sender, operator
+    observer receiver
+
+    ensure flowRate > 0.0 && deposit >= flowRate * depositBufferSeconds
+
+    choice CancelStream : ContractId StreamAgreement
+      with
+        canceller : Party
+      controller canceller
+      do
+        assert (canceller == sender || canceller == receiver || canceller == operator)
+        assert (status == StreamActive || status == StreamPaused)
+        complianceOk <- case complianceRef of
+          Some ref -> do
+            compliance <- fetch ref
+            approved <- exercise ref CheckValid
+            return (approved && complianceAllows compliance sender receiver flowRate)
+          None -> return True
+        assert complianceOk
+        newSenderTokenCid <- if status == StreamActive
+          then exercise senderTokenCid (UpdateFlowRate flowRate)
+          else return senderTokenCid
+        newReceiverTokenCid <- if status == StreamActive
+          then exercise receiverTokenCid (UpdateFlowRate (negate flowRate))
+          else return receiverTokenCid
+        create this with
+          status = StreamCancelled
+          senderTokenCid = newSenderTokenCid
+          receiverTokenCid = newReceiverTokenCid
+          pausedAt = None
+
+    choice PauseStream : ContractId StreamAgreement
+      controller sender
+      do
+        assert (status == StreamActive)
+        now <- getTime
+        newSenderTokenCid <- exercise senderTokenCid (UpdateFlowRate flowRate)
+        newReceiverTokenCid <- exercise receiverTokenCid (UpdateFlowRate (negate flowRate))
+        create this with
+          status = StreamPaused
+          senderTokenCid = newSenderTokenCid
+          receiverTokenCid = newReceiverTokenCid
+          pausedAt = Some now
+
+    choice ResumeStream : ContractId StreamAgreement
+      controller sender
+      do
+        assert (status == StreamPaused)
+        newSenderTokenCid <- exercise senderTokenCid (UpdateFlowRate (negate flowRate))
+        newReceiverTokenCid <- exercise receiverTokenCid (UpdateFlowRate flowRate)
+        create this with
+          status = StreamActive
+          senderTokenCid = newSenderTokenCid
+          receiverTokenCid = newReceiverTokenCid
+          pausedAt = None
+
+    choice ModifyFlowRate : ContractId StreamAgreement
+      with
+        newFlowRate : Decimal
+        additionalDepo : Decimal
+      controller sender
+      do
+        assert (status == StreamActive)
+        assert (newFlowRate > 0.0)
+        assert (deposit + additionalDepo >= newFlowRate * depositBufferSeconds)
+        complianceOk <- case complianceRef of
+          Some ref -> do
+            compliance <- fetch ref
+            approved <- exercise ref CheckValid
+            flowApproved <- exercise ref CheckFlowRate with
+              flowRate = newFlowRate
+            return (approved && flowApproved && complianceAllows compliance sender receiver newFlowRate)
+          None -> return True
+        assert complianceOk
+        let delta = newFlowRate - flowRate
+        newSenderTokenCid <- exercise senderTokenCid (UpdateFlowRate (negate delta))
+        newReceiverTokenCid <- exercise receiverTokenCid (UpdateFlowRate delta)
+        create this with
+          flowRate = newFlowRate
+          deposit = deposit + additionalDepo
+          senderTokenCid = newSenderTokenCid
+          receiverTokenCid = newReceiverTokenCid
+
+    choice TopUpDeposit : ContractId StreamAgreement
+      with
+        amount : Decimal
+      controller sender
+      do
+        assert (amount > 0.0)
+        assert (status == StreamActive || status == StreamPaused)
+        create this with
+          deposit = deposit + amount
+
+    nonconsuming choice CheckSolvency : Bool
+      controller operator
+      do
+        now <- getTime
+        let checkpoint = case pausedAt of
+              Some t -> t
+              None -> now
+        let elapsedSecs = elapsedSeconds checkpoint startTime
+        let streamed = flowRate * elapsedSecs
+        let projected = deposit - streamed
+        return (projected > flowRate * warningBufferSeconds)
+
+    choice LiquidateStream : ContractId StreamAgreement
+      controller operator
+      do
+        now <- getTime
+        let checkpoint = case pausedAt of
+              Some t -> t
+              None -> now
+        let elapsedSecs = elapsedSeconds checkpoint startTime
+        let streamed = flowRate * elapsedSecs
+        let projected = deposit - streamed
+        assert (not (projected > flowRate * warningBufferSeconds))
+        assert (status == StreamActive || status == StreamPaused)
+        newSenderTokenCid <- if status == StreamActive
+          then exercise senderTokenCid (UpdateFlowRate flowRate)
+          else return senderTokenCid
+        newReceiverTokenCid <- if status == StreamActive
+          then exercise receiverTokenCid (UpdateFlowRate (negate flowRate))
+          else return receiverTokenCid
+        create this with
+          status = StreamLiquidated
+          senderTokenCid = newSenderTokenCid
+          receiverTokenCid = newReceiverTokenCid
+          pausedAt = None

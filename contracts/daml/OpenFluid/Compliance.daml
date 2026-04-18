@@ -1,0 +1,59 @@
+module OpenFluid.Compliance where
+
+template Compliance
+  with
+    complianceId      : Text
+    streamId          : Text
+    complianceOfficer : Party
+    sender            : Party
+    receiver          : Party
+    jurisdiction      : Text
+    kycVerified       : Bool
+    amlApproved       : Bool
+    allowedCounterparties : [Party]
+    maxFlowRatePerSec : Optional Decimal
+    expiresAt         : Optional Time
+  where
+    signatory complianceOfficer
+    observer sender, receiver
+
+    nonconsuming choice CheckValid : Bool
+      controller complianceOfficer
+      do
+        now <- getTime
+        let notExpired = case expiresAt of
+              Some t -> now < t
+              None -> True
+        let counterpartiesAllowed = case allowedCounterparties of
+              [] -> True
+              parties -> sender `elem` parties && receiver `elem` parties
+        return (kycVerified && amlApproved && notExpired && counterpartiesAllowed)
+
+    nonconsuming choice CheckFlowRate : Bool
+      with
+        flowRate : Decimal
+      controller complianceOfficer
+      do
+        return (case maxFlowRatePerSec of
+          Some cap -> flowRate <= cap
+          None -> True)
+
+    choice UpdateKYC : ContractId Compliance
+      with
+        newStatus : Bool
+      controller complianceOfficer
+      do
+        create this with kycVerified = newStatus
+
+    choice UpdateAML : ContractId Compliance
+      with
+        newStatus : Bool
+      controller complianceOfficer
+      do
+        create this with amlApproved = newStatus
+
+    choice RevokeCompliance : ()
+      controller complianceOfficer
+      do
+        archive self
+        return ()

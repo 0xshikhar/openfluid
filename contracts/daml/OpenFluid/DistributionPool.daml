@@ -1,0 +1,111 @@
+module OpenFluid.DistributionPool where
+
+import OpenFluid.StreamToken
+import OpenFluid.Types
+
+template DistributionPool
+  with
+    poolId     : Text
+    admin      : Party
+    operator   : Party
+    asset      : Text
+    flowRate   : Decimal
+    totalUnits : Decimal
+    status     : StreamStatus
+  where
+    signatory admin, operator
+
+    ensure totalUnits >= 0.0 && flowRate >= 0.0
+
+    choice AddMember : (ContractId DistributionPool, ContractId PoolMembership)
+      with
+        newMember      : Party
+        units          : Decimal
+        memberTokenCid : ContractId StreamToken
+      controller admin
+      do
+        assert (status == StreamActive)
+        assert (units > 0.0)
+        now <- getTime
+        let memberRate = (units / (totalUnits + units)) * flowRate
+        updatedMemberTokenCid <- exercise memberTokenCid (UpdateFlowRate memberRate)
+        newPoolCid <- create this with totalUnits = totalUnits + units
+        memberCid <- create PoolMembership with
+          poolId      = poolId
+          poolAdmin   = admin
+          member      = newMember
+          units       = units
+          flowRate    = memberRate
+          claimedUpTo = now
+          tokenCid    = updatedMemberTokenCid
+        return (newPoolCid, memberCid)
+
+    choice UpdatePoolFlowRate : ContractId DistributionPool
+      with newFlowRate : Decimal
+      controller admin
+      do
+        assert (status == StreamActive)
+        assert (newFlowRate >= 0.0)
+        create this with flowRate = newFlowRate
+
+    choice RemoveMember : ContractId DistributionPool
+      with memberCid : ContractId PoolMembership
+      controller admin
+      do
+        membership <- fetch memberCid
+        assert (membership.poolId == poolId)
+        settledCid <- exercise memberCid ClaimAccrued
+        settledMembership <- fetch settledCid
+        exercise settledMembership.tokenCid (UpdateFlowRate (negate settledMembership.flowRate))
+        archive settledCid
+        create this with totalUnits = totalUnits - membership.units
+
+    choice ClosePool : ContractId DistributionPool
+      controller admin
+      do
+        assert (status == StreamActive || status == StreamPaused)
+        create this with
+          status = StreamCompleted
+          flowRate = 0.0
+
+template PoolMembership
+  with
+    poolId      : Text
+    poolAdmin   : Party
+    member      : Party
+    units       : Decimal
+    flowRate    : Decimal
+    claimedUpTo : Time
+    tokenCid    : ContractId StreamToken
+  where
+    signatory poolAdmin
+    observer member
+
+    nonconsuming choice ComputeAccrued : Decimal
+      controller member
+      do
+        now <- getTime
+        let elapsed = elapsedSeconds now claimedUpTo
+        return (flowRate * elapsed)
+
+    choice ClaimAccrued : ContractId PoolMembership
+      controller member
+      do
+        now <- getTime
+        settledTokenCid <- exercise tokenCid Settle
+        create this with
+          claimedUpTo = now
+          tokenCid = settledTokenCid
+
+    choice UpdateMemberRate : ContractId PoolMembership
+      with newFlowRate : Decimal
+      controller poolAdmin
+      do
+        assert (newFlowRate >= 0.0)
+        create this with flowRate = newFlowRate
+
+    choice TransferMembership : ContractId PoolMembership
+      with newMember : Party
+      controller member
+      do
+        create this with member = newMember
