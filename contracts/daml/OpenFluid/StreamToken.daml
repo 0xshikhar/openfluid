@@ -1,0 +1,76 @@
+module OpenFluid.StreamToken where
+
+import OpenFluid.Types
+
+template StreamToken
+  with
+    issuer      : Party
+    owner       : Party
+    asset       : Text
+    flowRate    : Decimal
+    lastSettled : Time
+    balance     : Decimal
+    observers   : [Party]
+  where
+    signatory issuer, owner
+    observer observers
+
+    ensure balance >= 0.0
+
+    nonconsuming choice ComputeBalance : Decimal
+      controller owner
+      do
+        now <- getTime
+        let elapsedSecs = elapsedSeconds now lastSettled
+        return (balance + flowRate * elapsedSecs)
+
+    choice Settle : ContractId StreamToken
+      controller owner
+      do
+        now <- getTime
+        let newBalance = balance + flowRate * elapsedSeconds now lastSettled
+        create this with
+          balance = newBalance
+          lastSettled = now
+
+    choice UpdateFlowRate : ContractId StreamToken
+      with
+        delta : Decimal
+      controller issuer
+      do
+        now <- getTime
+        let newBalance = balance + flowRate * elapsedSeconds now lastSettled
+        create this with
+          flowRate = flowRate + delta
+          balance = newBalance
+          lastSettled = now
+
+    choice Transfer : ContractId StreamToken
+      with
+        newOwner : Party
+      controller owner
+      do
+        now <- getTime
+        let newBalance = balance + flowRate * elapsedSeconds now lastSettled
+        create this with
+          owner = newOwner
+          balance = newBalance
+          lastSettled = now
+
+    choice TransferByIssuer : ContractId StreamToken
+      with
+        newOwner : Party
+      controller issuer
+      do
+        now <- getTime
+        let newBalance = balance + flowRate * elapsedSeconds now lastSettled
+        create this with
+          owner = newOwner
+          balance = newBalance
+          lastSettled = now
+
+    choice Unwrap : ()
+      controller owner
+      do
+        archive self
+        return ()
