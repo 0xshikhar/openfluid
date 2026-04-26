@@ -1,0 +1,100 @@
+module OpenFluid.Tests where
+
+import Daml.Script
+import OpenFluid.StreamAgreement
+import OpenFluid.StreamToken
+
+setup : Script ()
+setup = core_streaming_test
+
+core_streaming_test : Script ()
+core_streaming_test = script do
+  operator <- allocateParty "Operator"
+  sender <- allocateParty "Sender"
+  receiver <- allocateParty "Receiver"
+
+  now <- getTime
+
+  _senderToken <- submit (actAs [operator, sender] <> readAs [receiver]) do
+    createCmd StreamToken with
+      issuer = operator
+      owner = sender
+      asset = "USD"
+      flowRate = 0.0
+      lastSettled = now
+      balance = 100.0
+      observers = [receiver]
+
+  _receiverToken <- submit (actAs [operator, receiver] <> readAs [sender]) do
+    createCmd StreamToken with
+      issuer = operator
+      owner = receiver
+      asset = "USD"
+      flowRate = 0.0
+      lastSettled = now
+      balance = 50.0
+      observers = [sender]
+
+  submitMustFail receiver do
+    createCmd StreamProposal with
+      streamId = "stream-001"
+      sender = sender
+      receiver = receiver
+      operator = operator
+      asset = "USD"
+      flowRate = 0.001
+      startTime = now
+      endTime = None
+      deposit = 14.4
+      complianceRef = None
+      senderTokenCid = _senderToken
+      receiverTokenCid = _receiverToken
+
+  proposal <- submit sender do
+    createCmd StreamProposal with
+      streamId = "stream-001"
+      sender = sender
+      receiver = receiver
+      operator = operator
+      asset = "USD"
+      flowRate = 0.001
+      startTime = now
+      endTime = None
+      deposit = 14.4
+      complianceRef = None
+      senderTokenCid = _senderToken
+      receiverTokenCid = _receiverToken
+
+  submitMustFail receiver do
+    exerciseCmd proposal AcceptProposal
+
+  streamAgreement <- submit operator do
+    exerciseCmd proposal AcceptProposal
+
+  submitMustFail receiver do
+    exerciseCmd streamAgreement PauseStream
+
+  pausedAgreement <- submit sender do
+    exerciseCmd streamAgreement PauseStream
+
+  resumedAgreement <- submit sender do
+    exerciseCmd pausedAgreement ResumeStream
+
+  modifiedAgreement <- submit sender do
+    exerciseCmd resumedAgreement ModifyFlowRate with
+      newFlowRate = 0.0015
+      additionalDepo = 10.0
+
+  submitMustFail receiver do
+    exerciseCmd modifiedAgreement TopUpDeposit with
+      amount = 1.0
+
+  toppedAgreement <- submit sender do
+    exerciseCmd modifiedAgreement TopUpDeposit with
+      amount = 1.0
+
+  submit sender do
+    exerciseCmd toppedAgreement CancelStream with
+      canceller = sender
+
+  pure ()

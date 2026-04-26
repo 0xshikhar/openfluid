@@ -1,0 +1,452 @@
+module OpenFluid.Tests.AdvancedContractsTest where
+
+import DA.Time
+import Daml.Script
+import OpenFluid.Compliance
+import OpenFluid.ConditionalStream
+import OpenFluid.DistributionPool
+import OpenFluid.StreamAgreement
+import OpenFluid.StreamToken
+import OpenFluid.StreamVault
+import OpenFluid.Types
+
+createToken : Party -> Party -> [Party] -> Text -> Decimal -> Script (ContractId StreamToken)
+createToken issuer owner observers asset balance = script do
+  now <- getTime
+  submit (actAs [issuer, owner] <> readAs observers) do
+    createCmd StreamToken with
+      issuer = issuer
+      owner = owner
+      asset = asset
+      flowRate = 0.0
+      lastSettled = now
+      balance = balance
+      observers = observers
+
+queryBalance : Party -> ContractId StreamToken -> Script Decimal
+queryBalance owner cid = script do
+  Some _ <- queryContractId owner cid
+  submit owner do
+    exerciseCmd cid ComputeBalance
+
+createCompliance : Party -> Party -> Party -> [Party] -> Optional Decimal -> Optional Time -> Script (ContractId Compliance)
+createCompliance officer sender receiver allowed maxFlow expiresAt = script do
+  submit (actAs [officer] <> readAs [sender, receiver]) do
+    createCmd Compliance with
+      complianceId = "compliance-001"
+      streamId = "stream-001"
+      complianceOfficer = officer
+      sender = sender
+      receiver = receiver
+      jurisdiction = "US"
+      kycVerified = True
+      amlApproved = True
+      allowedCounterparties = allowed
+      maxFlowRatePerSec = maxFlow
+      expiresAt = expiresAt
+
+createOracle : Party -> Party -> [Party] -> Text -> Decimal -> Script (ContractId OraclePrice)
+createOracle oracle operator observers feedKey price = script do
+  now <- getTime
+  submit (actAs [oracle] <> readAs (operator :: observers)) do
+    createCmd OraclePrice with
+      oracle = oracle
+      feedKey = feedKey
+      price = price
+      updatedAt = now
+      observers = operator :: observers
+
+createMilestone : Party -> Party -> Party -> [Party] -> Text -> Text -> Script (ContractId MilestoneRecord)
+createMilestone completedBy approvedBy operator observers streamId milestone = script do
+  now <- getTime
+  submit (actAs [completedBy, approvedBy] <> readAs (operator :: observers)) do
+    createCmd MilestoneRecord with
+      streamId = streamId
+      milestone = milestone
+      completedBy = completedBy
+      approvedBy = approvedBy
+      completedAt = now
+      observers = operator :: observers
+
+data OpenedConditional = OpenedConditional with
+  agreementCid : ContractId ConditionalStream
+  senderTokenCid : ContractId StreamToken
+  receiverTokenCid : ContractId StreamToken
+
+openConditionalStream
+  : Text
+  -> Party
+  -> Party
+  -> Party
+  -> ContractId StreamToken
+  -> ContractId StreamToken
+  -> Decimal
+  -> TriggerType
+  -> Optional (ContractId OraclePrice)
+  -> Optional (ContractId MilestoneRecord)
+  -> Optional (ContractId Compliance)
+  -> Script OpenedConditional
+openConditionalStream streamId sender receiver operator senderTokenCid receiverTokenCid flowRate triggerType oracleRef milestoneRef complianceRef = script do
+  now <- getTime
+  agreementCid <- submit (actAs [sender, operator] <> readAs [receiver]) do
+    createCmd ConditionalStream with
+      streamId = streamId
+      sender = sender
+      receiver = receiver
+      operator = operator
+      asset = "USD"
+      flowRate = flowRate
+      startTime = now
+      endTime = None
+      deposit = flowRate * 14400.0
+      status = StreamPaused
+      triggerType = triggerType
+      oracleRef = oracleRef
+      milestoneRef = milestoneRef
+      complianceRef = complianceRef
+      senderTokenCid = senderTokenCid
+      receiverTokenCid = receiverTokenCid
+      pausedAt = Some now
+  pure (OpenedConditional with
+    agreementCid = agreementCid
+    senderTokenCid = senderTokenCid
+    receiverTokenCid = receiverTokenCid)
+
+data OpenedVault = OpenedVault with
+  vaultCid : ContractId StreamVault
+  tokenCid : ContractId StreamToken
+
+openVault
+  : Text
+  -> Party
+  -> Party
+  -> Party
+  -> ContractId StreamToken
+  -> Decimal
+  -> Time
+  -> Time
+  -> Optional Time
+  -> Optional Decimal
+  -> Script OpenedVault
+openVault vaultId depositor beneficiary operator tokenCid totalAmount vestingStart vestingEnd cliffTime cliffAmount = script do
+  vaultCid <- submit (actAs [depositor, operator] <> readAs [beneficiary]) do
+    createCmd StreamVault with
+      vaultId = vaultId
+      depositor = depositor
+      beneficiary = beneficiary
+      operator = operator
+      asset = "USD"
+      totalAmount = totalAmount
+      vestingStart = vestingStart
+      vestingEnd = vestingEnd
+      cliffTime = cliffTime
+      cliffAmount = cliffAmount
+      released = 0.0
+      status = StreamActive
+      tokenCid = tokenCid
+  pure (OpenedVault with
+    vaultCid = vaultCid
+    tokenCid = tokenCid)
+
+data OpenedPool = OpenedPool with
+  poolCid : ContractId DistributionPool
+  memberCid : ContractId PoolMembership
+  memberTokenCid : ContractId StreamToken
+
+openPool : Party -> Text -> Decimal -> Script (ContractId DistributionPool)
+openPool admin poolId flowRate = script do
+  submit (actAs [admin]) do
+    createCmd DistributionPool with
+      poolId = poolId
+      admin = admin
+      operator = admin
+      asset = "USD"
+      flowRate = flowRate
+      totalUnits = 0.0
+      status = StreamActive
+
+addPoolMember : Party -> ContractId DistributionPool -> Party -> Decimal -> ContractId StreamToken -> Script OpenedPool
+addPoolMember admin poolCid member units tokenCid = script do
+  (newPoolCid, memberCid) <- submit (actAs [admin, member]) do
+    exerciseCmd poolCid AddMember with
+      newMember = member
+      units = units
+      memberTokenCid = tokenCid
+  pure (OpenedPool with
+    poolCid = newPoolCid
+    memberCid = memberCid
+    memberTokenCid = tokenCid)
+
+testComplianceValidAndExpiry : Script ()
+testComplianceValidAndExpiry = script do
+  officer <- allocateParty "Officer"
+  sender <- allocateParty "Sender"
+  receiver <- allocateParty "Receiver"
+  now <- getTime
+  complianceCid <- createCompliance officer sender receiver [sender, receiver] (Some 0.002) (Some (addRelTime now (hours 1)))
+
+  valid <- submit officer do
+    exerciseCmd complianceCid CheckValid
+  flowOk <- submit officer do
+    exerciseCmd complianceCid CheckFlowRate with
+      flowRate = 0.001
+  flowTooHigh <- submit officer do
+    exerciseCmd complianceCid CheckFlowRate with
+      flowRate = 0.003
+  assert valid
+  assert flowOk
+  assert (not flowTooHigh)
+
+  passTime (hours 2)
+  expired <- submit officer do
+    exerciseCmd complianceCid CheckValid
+  assert (not expired)
+  pure ()
+
+testComplianceBlocksStreamProposal : Script ()
+testComplianceBlocksStreamProposal = script do
+  operator <- allocateParty "Operator"
+  sender <- allocateParty "Sender"
+  receiver <- allocateParty "Receiver"
+  senderToken <- createToken operator sender [receiver] "USD" 100.0
+  receiverToken <- createToken operator receiver [sender] "USD" 50.0
+  complianceCid <- createCompliance operator sender receiver [sender, receiver] (Some 0.001) None
+  badComplianceCid <- submit operator do
+    exerciseCmd complianceCid UpdateKYC with
+      newStatus = False
+  now <- getTime
+  proposal <- submit sender do
+    createCmd StreamProposal with
+      streamId = "stream-compliance"
+      sender = sender
+      receiver = receiver
+      operator = operator
+      asset = "USD"
+      flowRate = 0.002
+      startTime = now
+      endTime = None
+      deposit = 28.8
+      complianceRef = Some badComplianceCid
+      senderTokenCid = senderToken
+      receiverTokenCid = receiverToken
+
+  submitMustFail operator do
+    exerciseCmd proposal AcceptProposal
+  pure ()
+
+testConditionalStreamOracle : Script ()
+testConditionalStreamOracle = script do
+  operator <- allocateParty "Operator"
+  sender <- allocateParty "Sender"
+  receiver <- allocateParty "Receiver"
+  oracle <- allocateParty "Oracle"
+  senderTokenLow <- createToken operator sender [receiver, oracle] "USD" 100.0
+  receiverTokenLow <- createToken operator receiver [sender, oracle] "USD" 50.0
+  senderTokenHigh <- createToken operator sender [receiver, oracle] "USD" 100.0
+  receiverTokenHigh <- createToken operator receiver [sender, oracle] "USD" 50.0
+  lowOracle <- createOracle oracle operator [sender, receiver] "ETH/USD" 50.0
+  highOracle <- createOracle oracle operator [sender, receiver] "ETH/USD" 150.0
+
+  lowOpened <- openConditionalStream "oracle-low" sender receiver operator senderTokenLow receiverTokenLow 0.001 (OracleThreshold ("ETH/USD", GreaterThan, 100.0)) (Some lowOracle) None None
+  highOpened <- openConditionalStream "oracle-high" sender receiver operator senderTokenHigh receiverTokenHigh 0.001 (OracleThreshold ("ETH/USD", GreaterThan, 100.0)) (Some highOracle) None None
+
+  lowTrigger <- submit operator do
+    exerciseCmd lowOpened.agreementCid CheckTrigger
+  assert (not lowTrigger)
+  submitMustFail operator do
+    exerciseCmd lowOpened.agreementCid ActivateStream
+
+  highTrigger <- submit operator do
+    exerciseCmd highOpened.agreementCid CheckTrigger
+  assert highTrigger
+  activatedCid <- submit (actAs [sender, receiver, operator]) do
+    exerciseCmd highOpened.agreementCid CheckAndActivate
+  Some activeHigh <- queryContractId sender activatedCid
+
+  passTime (hours 1)
+  senderBalance <- queryBalance sender activeHigh.senderTokenCid
+  receiverBalance <- queryBalance receiver activeHigh.receiverTokenCid
+  assert (senderBalance == 96.4)
+  assert (receiverBalance == 53.6)
+  pure ()
+
+testConditionalStreamMilestone : Script ()
+testConditionalStreamMilestone = script do
+  operator <- allocateParty "Operator"
+  sender <- allocateParty "Sender"
+  receiver <- allocateParty "Receiver"
+  approver <- allocateParty "Approver"
+  senderToken <- createToken operator sender [receiver, approver] "USD" 100.0
+  receiverToken <- createToken operator receiver [sender, approver] "USD" 50.0
+  milestoneCid <- createMilestone sender approver operator [receiver] "stream-mile" "milestone-1"
+  opened <- openConditionalStream "mile" sender receiver operator senderToken receiverToken 0.001 (MilestoneBased milestoneCid) None (Some milestoneCid) None
+
+  activatedCid <- submit (actAs [sender, receiver, operator]) do
+    exerciseCmd opened.agreementCid CheckAndActivate
+  Some activeMilestone <- queryContractId sender activatedCid
+  passTime (hours 1)
+  senderBalance <- queryBalance sender activeMilestone.senderTokenCid
+  receiverBalance <- queryBalance receiver activeMilestone.receiverTokenCid
+  assert (senderBalance == 96.4)
+  assert (receiverBalance == 53.6)
+  pure ()
+
+testConditionalStreamTimeAndAdjust : Script ()
+testConditionalStreamTimeAndAdjust = script do
+  operator <- allocateParty "Operator"
+  sender <- allocateParty "Sender"
+  receiver <- allocateParty "Receiver"
+  senderToken <- createToken operator sender [receiver] "USD" 100.0
+  receiverToken <- createToken operator receiver [sender] "USD" 50.0
+  now <- getTime
+  let activateAt = addRelTime now (hours 1)
+  opened <- openConditionalStream "time" sender receiver operator senderToken receiverToken 0.001 (TimeBased (activateAt, None)) None None None
+
+  submitMustFail operator do
+    exerciseCmd opened.agreementCid CheckAndActivate
+  passTime (hours 1)
+  activatedCid <- submit (actAs [sender, receiver, operator]) do
+    exerciseCmd opened.agreementCid CheckAndActivate
+  Some activeTime <- queryContractId sender activatedCid
+  adjustedCid <- submit (actAs [sender, receiver, operator]) do
+    exerciseCmd activatedCid AdjustRate with
+      newFlowRate = 0.0015
+      additionalDepo = 10.0
+  Some adjustedTime <- queryContractId sender adjustedCid
+  passTime (hours 1)
+  senderBalance <- queryBalance sender adjustedTime.senderTokenCid
+  receiverBalance <- queryBalance receiver adjustedTime.receiverTokenCid
+  assert (senderBalance == 94.6)
+  assert (receiverBalance == 55.4)
+  pure ()
+
+testConditionalStreamManualApproval : Script ()
+testConditionalStreamManualApproval = script do
+  operator <- allocateParty "Operator"
+  sender <- allocateParty "Sender"
+  receiver <- allocateParty "Receiver"
+  senderToken <- createToken operator sender [receiver] "USD" 100.0
+  receiverToken <- createToken operator receiver [sender] "USD" 50.0
+  opened <- openConditionalStream "manual" sender receiver operator senderToken receiverToken 0.001 (ManualApproval ([sender, receiver], 2)) None None None
+
+  activatedCid <- submit (actAs [sender, receiver, operator]) do
+    exerciseCmd opened.agreementCid CheckAndActivate
+  Some activeManual <- queryContractId sender activatedCid
+  pure ()
+
+testPoolRateAdjustAndClaim : Script ()
+testPoolRateAdjustAndClaim = script do
+  admin <- allocateParty "Admin"
+  member <- allocateParty "Member"
+  memberToken <- createToken admin member [] "USD" 0.0
+  poolCid <- openPool admin "pool-rate" 0.004
+  opened <- addPoolMember admin poolCid member 100.0 memberToken
+
+  Some poolAfterAdd <- queryContractId admin opened.poolCid
+  assert (poolAfterAdd.flowRate == 0.004)
+  Some membershipAfterAdd <- queryContractId member opened.memberCid
+  assert (membershipAfterAdd.flowRate == 0.004)
+
+  updatedPoolCid <- submit admin do
+    exerciseCmd opened.poolCid UpdatePoolFlowRate with
+      newFlowRate = 0.006
+  Some updatedPool <- queryContractId admin updatedPoolCid
+  assert (updatedPool.flowRate == 0.006)
+
+  updatedMemberCid <- submit (actAs [admin, member]) do
+    exerciseCmd opened.memberCid UpdateMemberRate with
+      newFlowRate = 0.002
+  Some updatedMembership <- queryContractId member updatedMemberCid
+  assert (updatedMembership.flowRate == 0.002)
+
+  passTime (hours 1)
+  accrued <- submit member do
+    exerciseCmd updatedMemberCid ComputeAccrued
+  assert (accrued == 7.2)
+
+  _claimedCid <- submit (actAs [admin, member]) do
+    exerciseCmd updatedMemberCid ClaimAccrued
+  Some claimedMembership <- queryContractId member _claimedCid
+  balance <- queryBalance member claimedMembership.tokenCid
+  assert (balance == 14.4)
+  pure ()
+
+testPoolTransferRemoveClose : Script ()
+testPoolTransferRemoveClose = script do
+  admin <- allocateParty "Admin"
+  member <- allocateParty "Member"
+  replacement <- allocateParty "Replacement"
+  memberToken <- createToken admin member [] "USD" 0.0
+  poolCid <- openPool admin "pool-transfer" 0.004
+  opened <- addPoolMember admin poolCid member 100.0 memberToken
+
+  transferredCid <- submit (actAs [member, replacement]) do
+    exerciseCmd opened.memberCid TransferMembership with
+      newMember = replacement
+  Some replacementMembership <- queryContractId replacement transferredCid
+  assert (replacementMembership.member == replacement)
+
+  closedCid <- submit admin do
+    exerciseCmd opened.poolCid ClosePool
+  Some closedPool <- queryContractId admin closedCid
+  assert (closedPool.status == StreamCompleted)
+  pure ()
+
+testVaultLinearVesting : Script ()
+testVaultLinearVesting = script do
+  operator <- allocateParty "Operator"
+  depositor <- allocateParty "Depositor"
+  beneficiary <- allocateParty "Beneficiary"
+  tokenCid <- createToken operator depositor [beneficiary] "USD" 100.0
+  now <- getTime
+  let vestingEnd = addRelTime now (seconds 100)
+  opened <- openVault "vault-linear" depositor beneficiary operator tokenCid 100.0 now vestingEnd None None
+
+  vested0 <- submit beneficiary do
+    exerciseCmd opened.vaultCid ComputeVested
+  assert (vested0 == 0.0)
+
+  passTime (seconds 50)
+  vested50 <- submit beneficiary do
+    exerciseCmd opened.vaultCid ComputeVested
+  assert (vested50 == 50.0)
+
+  claimedCid <- submit (actAs [beneficiary, depositor, operator] <> readAs [depositor]) do
+    exerciseCmd opened.vaultCid ClaimVested
+  Some claimedVault <- queryContractId beneficiary claimedCid
+  assert (claimedVault.released == 50.0)
+
+  passTime (seconds 50)
+  vested100 <- submit beneficiary do
+    exerciseCmd claimedCid ComputeVested
+  assert (vested100 == 100.0)
+
+  finishedCid <- submit (actAs [beneficiary, depositor, operator] <> readAs [depositor]) do
+    exerciseCmd claimedCid ClaimVested
+  Some finishedVault <- queryContractId beneficiary finishedCid
+  assert (finishedVault.status == StreamCompleted)
+  balance <- queryBalance depositor finishedVault.tokenCid
+  assert (balance == 100.0)
+  pure ()
+
+testVaultCliff : Script ()
+testVaultCliff = script do
+  operator <- allocateParty "Operator"
+  depositor <- allocateParty "Depositor"
+  beneficiary <- allocateParty "Beneficiary"
+  tokenCid <- createToken operator depositor [beneficiary] "USD" 100.0
+  now <- getTime
+  let vestingEnd = addRelTime now (seconds 100)
+  let cliffAt = addRelTime now (seconds 50)
+  opened <- openVault "vault-cliff" depositor beneficiary operator tokenCid 100.0 now vestingEnd (Some cliffAt) (Some 40.0)
+
+  passTime (seconds 25)
+  vestedBefore <- submit beneficiary do
+    exerciseCmd opened.vaultCid ComputeVested
+  assert (vestedBefore == 0.0)
+
+  passTime (seconds 35)
+  vestedAfter <- submit beneficiary do
+    exerciseCmd opened.vaultCid ComputeVested
+  assert (vestedAfter == 76.0)
+  pure ()

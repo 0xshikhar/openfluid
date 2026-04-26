@@ -1,0 +1,268 @@
+module OpenFluid.Tests.StreamAgreementTest where
+
+import DA.List
+import DA.Time
+import Daml.Script
+import OpenFluid.StreamAgreement
+import OpenFluid.StreamToken
+import OpenFluid.Types
+
+createToken : Party -> Party -> [Party] -> Text -> Decimal -> Script (ContractId StreamToken)
+createToken issuer owner observers asset balance = script do
+  now <- getTime
+  submit (actAs [issuer, owner] <> readAs observers) do
+    createCmd StreamToken with
+      issuer = issuer
+      owner = owner
+      asset = asset
+      flowRate = 0.0
+      lastSettled = now
+      balance = balance
+      observers = observers
+
+data OpenedStream = OpenedStream with
+  agreementCid : ContractId StreamAgreement
+  senderTokenCid : ContractId StreamToken
+  receiverTokenCid : ContractId StreamToken
+
+data SetupStream = SetupStream with
+  operator : Party
+  sender : Party
+  receiver : Party
+  senderTokenCid : ContractId StreamToken
+  receiverTokenCid : ContractId StreamToken
+  agreementCid : ContractId StreamAgreement
+
+openStream
+  : Text
+  -> Party
+  -> Party
+  -> Party
+  -> ContractId StreamToken
+  -> ContractId StreamToken
+  -> Decimal
+  -> Optional Time
+  -> Script OpenedStream
+openStream streamId sender receiver operator senderTokenCid receiverTokenCid flowRate endTime = script do
+  now <- getTime
+  proposal <- submit sender do
+    createCmd StreamProposal with
+      streamId = streamId
+      sender = sender
+      receiver = receiver
+      operator = operator
+      asset = "USD"
+      flowRate = flowRate
+      startTime = now
+      endTime = endTime
+      deposit = flowRate * depositBufferSeconds
+      complianceRef = None
+      senderTokenCid = senderTokenCid
+      receiverTokenCid = receiverTokenCid
+
+  agreementCid <- submit operator do
+    exerciseCmd proposal AcceptProposal
+  agreements <- query @StreamAgreement sender
+  let as = map (\(_, a) -> a) agreements
+  let ms = filter (\a -> a.streamId == streamId) as
+  assert (length ms == 1)
+  a <- pure (head ms)
+  pure (OpenedStream with
+    agreementCid = agreementCid
+    senderTokenCid = a.senderTokenCid
+    receiverTokenCid = a.receiverTokenCid)
+
+setupStream : Script SetupStream
+setupStream = script do
+  operator <- allocateParty "Operator"
+  sender <- allocateParty "Sender"
+  receiver <- allocateParty "Receiver"
+  senderToken <- createToken operator sender [receiver] "USD" 100.0
+  receiverToken <- createToken operator receiver [sender] "USD" 50.0
+  opened <- openStream "stream-001" sender receiver operator senderToken receiverToken 0.001 None
+  pure (SetupStream with
+    operator = operator
+    sender = sender
+    receiver = receiver
+    senderTokenCid = opened.senderTokenCid
+    receiverTokenCid = opened.receiverTokenCid
+    agreementCid = opened.agreementCid)
+
+findAgreement : Party -> Text -> Script StreamAgreement
+findAgreement party streamId = script do
+  agreements <- query @StreamAgreement party
+  let as = map (\(_, a) -> a) agreements
+  let ms = filter (\a -> a.streamId == streamId) as
+  assert (length ms == 1)
+  pure (head ms)
+
+queryBalance : Party -> ContractId StreamToken -> Script Decimal
+queryBalance owner cid = script do
+  Some _ <- queryContractId owner cid
+  submit owner do
+    exerciseCmd cid ComputeBalance
+
+testCreateStream : Script ()
+testCreateStream = script do
+  setup <- setupStream
+  ag <- findAgreement setup.sender "stream-001"
+  assert (ag.status == StreamActive)
+  assert (ag.deposit == 14.4)
+
+  passTime (hours 1)
+  senderBalance <- queryBalance setup.sender setup.senderTokenCid
+  receiverBalance <- queryBalance setup.receiver setup.receiverTokenCid
+  assert (senderBalance == 96.4)
+  assert (receiverBalance == 53.6)
+  pure ()
+
+testCancelByReceiver : Script ()
+testCancelByReceiver = script do
+  setup <- setupStream
+  cancelledAgreementCid <- submit setup.receiver do
+    exerciseCmd setup.agreementCid CancelStream with
+      canceller = setup.receiver
+  cancelledAgreement <- findAgreement setup.sender "stream-001"
+
+  passTime (hours 1)
+  senderBalance <- queryBalance setup.sender cancelledAgreement.senderTokenCid
+  receiverBalance <- queryBalance setup.receiver cancelledAgreement.receiverTokenCid
+  assert (cancelledAgreement.status == StreamCancelled)
+  assert (senderBalance == 100.0)
+  assert (receiverBalance == 50.0)
+  pure ()
+
+testCancelBySender : Script ()
+testCancelBySender = script do
+  setup <- setupStream
+  cancelledAgreementCid <- submit setup.sender do
+    exerciseCmd setup.agreementCid CancelStream with
+      canceller = setup.sender
+  cancelledAgreement <- findAgreement setup.sender "stream-001"
+
+  passTime (hours 1)
+  senderBalance <- queryBalance setup.sender cancelledAgreement.senderTokenCid
+  receiverBalance <- queryBalance setup.receiver cancelledAgreement.receiverTokenCid
+  assert (cancelledAgreement.status == StreamCancelled)
+  assert (senderBalance == 100.0)
+  assert (receiverBalance == 50.0)
+  pure ()
+
+testPauseResume : Script ()
+testPauseResume = script do
+  setup <- setupStream
+  passTime (hours 1)
+
+  pausedAgreementCid <- submit setup.sender do
+    exerciseCmd setup.agreementCid PauseStream
+  pausedAgreement <- findAgreement setup.sender "stream-001"
+
+  senderBalanceBefore <- queryBalance setup.sender pausedAgreement.senderTokenCid
+  receiverBalanceBefore <- queryBalance setup.receiver pausedAgreement.receiverTokenCid
+  assert (senderBalanceBefore == 96.4)
+  assert (receiverBalanceBefore == 53.6)
+  assert (pausedAgreement.status == StreamPaused)
+
+  passTime (hours 1)
+  senderBalancePaused <- queryBalance setup.sender pausedAgreement.senderTokenCid
+  receiverBalancePaused <- queryBalance setup.receiver pausedAgreement.receiverTokenCid
+  assert (senderBalancePaused == 96.4)
+  assert (receiverBalancePaused == 53.6)
+
+  resumedAgreementCid <- submit setup.sender do
+    exerciseCmd pausedAgreementCid ResumeStream
+  resumedAgreement <- findAgreement setup.sender "stream-001"
+
+  passTime (hours 1)
+  senderBalanceAfter <- queryBalance setup.sender resumedAgreement.senderTokenCid
+  receiverBalanceAfter <- queryBalance setup.receiver resumedAgreement.receiverTokenCid
+  assert (senderBalanceAfter == 92.8)
+  assert (receiverBalanceAfter == 57.2)
+  assert (resumedAgreement.status == StreamActive)
+  pure ()
+
+testModifyFlowRate : Script ()
+testModifyFlowRate = script do
+  setup <- setupStream
+  passTime (hours 1)
+
+  modifiedAgreementCid <- submit setup.sender do
+    exerciseCmd setup.agreementCid ModifyFlowRate with
+      newFlowRate = 0.0015
+      additionalDepo = 10.0
+  modifiedAgreement <- findAgreement setup.sender "stream-001"
+
+  passTime (hours 1)
+  senderBalance <- queryBalance setup.sender modifiedAgreement.senderTokenCid
+  receiverBalance <- queryBalance setup.receiver modifiedAgreement.receiverTokenCid
+  assert (senderBalance == 91.0)
+  assert (receiverBalance == 59.0)
+  assert (modifiedAgreement.flowRate == 0.0015)
+  pure ()
+
+testLiquidation : Script ()
+testLiquidation = script do
+  setup <- setupStream
+  passTime (hours 5)
+
+  solvent <- submit setup.operator do
+    exerciseCmd setup.agreementCid CheckSolvency
+  assert (not solvent)
+
+  liquidatedAgreementCid <- submit setup.operator do
+    exerciseCmd setup.agreementCid LiquidateStream
+
+  liquidatedAgreement <- findAgreement setup.sender "stream-001"
+  assert (liquidatedAgreement.status == StreamLiquidated)
+
+  submitMustFail setup.sender do
+    exerciseCmd liquidatedAgreementCid PauseStream
+
+  senderBalance <- queryBalance setup.sender liquidatedAgreement.senderTokenCid
+  receiverBalance <- queryBalance setup.receiver liquidatedAgreement.receiverTokenCid
+  assert (senderBalance == 82.0)
+  assert (receiverBalance == 68.0)
+  pure ()
+
+testMultipleStreams : Script ()
+testMultipleStreams = script do
+  operator <- allocateParty "Operator"
+  sender <- allocateParty "Sender"
+  receiverA <- allocateParty "ReceiverA"
+  receiverB <- allocateParty "ReceiverB"
+  receiverC <- allocateParty "ReceiverC"
+  senderToken <- createToken operator sender [receiverA, receiverB, receiverC] "USD" 100.0
+  receiverTokenA <- createToken operator receiverA [sender] "USD" 50.0
+  receiverTokenB <- createToken operator receiverB [sender] "USD" 50.0
+  receiverTokenC <- createToken operator receiverC [sender] "USD" 50.0
+
+  opened1 <- openStream "stream-a" sender receiverA operator senderToken receiverTokenA 0.001 None
+  opened2 <- openStream "stream-b" sender receiverB operator opened1.senderTokenCid receiverTokenB 0.002 None
+  opened3 <- openStream "stream-c" sender receiverC operator opened2.senderTokenCid receiverTokenC 0.003 None
+
+  passTime (hours 1)
+  senderBalance <- queryBalance sender opened3.senderTokenCid
+  receiverABalance <- queryBalance receiverA opened1.receiverTokenCid
+  receiverBBalance <- queryBalance receiverB opened2.receiverTokenCid
+  receiverCBalance <- queryBalance receiverC opened3.receiverTokenCid
+
+  assert (senderBalance == 78.4)
+  assert (receiverABalance == 53.6)
+  assert (receiverBBalance == 57.2)
+  assert (receiverCBalance == 60.8)
+  pure ()
+
+testEndTimeStream : Script ()
+testEndTimeStream = script do
+  operator <- allocateParty "Operator"
+  sender <- allocateParty "Sender"
+  receiver <- allocateParty "Receiver"
+  senderToken <- createToken operator sender [receiver] "USD" 100.0
+  receiverToken <- createToken operator receiver [sender] "USD" 50.0
+  now <- getTime
+  let endTime = addRelTime now (hours 1)
+  _opened <- openStream "stream-end" sender receiver operator senderToken receiverToken 0.001 (Some endTime)
+
+  ag <- findAgreement sender "stream-end"
+  assert (ag.endTime == Some endTime)
+  pure ()
