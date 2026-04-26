@@ -1,0 +1,13 @@
+{
+  "seeded": true,
+  "synchronizerId": "local::12203726d3d26922f5c881b94fde71c658f745b0792f2617206e936b13730402e04e",
+  "operatorParty": "OpenFluidOperator::1220806fd33b82c81a36d783cb270df742763bee70a175f6bd25ab19f9baf833f54a",
+  "receiverParty": "Alice::1220806fd33b82c81a36d783cb270df742763bee70a175f6bd25ab19f9baf833f54a",
+  "operatorToken": "003e6d3131676afc0802fbebfa3562bcd8aec60aef4917b766a34b847cfb269adcca12122009a530ce4309df2dbeca6c09598ccc6786ba5c7daf87ffbfbb2a076293edf257",
+  "receiverToken": "0054b66f00dab5b6b6c791afa51ee7e54e608cf2037d5dcd6ab9218e40c19ccc2cca1212201be62d05fa610afc23e5673ee8dc42b2a0577ab92ebc868ef961dae73645106b",
+  "streamId": "seed-stream-001",
+  "poolId": "payroll-pool-001",
+  "membershipId": "006b584a8474bfc259999e34b6c04a847d6ffe214c9ae7cd1f1c83c5d322fc3abdca1212201dff0e92f02caf7a77e8b59a5155cdc12e84648a4b787c96b7892fc8fb0806d1",
+  "subscriptionAsset": "USDC",
+  "subscriptionStreamId": "subscription-demo-pro-api"
+}
