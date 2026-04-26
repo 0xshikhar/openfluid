@@ -1,0 +1,15 @@
+
+> openfluid@ dev:grants /Users/shikharsingh/Downloads/code/canton-network/openfluid
+> cd apps/grants-demo && pnpm dev
+
+
+> @openfluid/grants-demo@0.1.0 dev /Users/shikharsingh/Downloads/code/canton-network/openfluid/apps/grants-demo
+> next dev --hostname 127.0.0.1 -p 3003
+
+  ▲ Next.js 14.2.35
+  - Local:        http://127.0.0.1:3003
+  - Network:      http://127.0.0.1:3003
+
+ ✓ Starting...
+ ✓ Ready in 1597ms
+[?25h

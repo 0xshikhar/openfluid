@@ -1,0 +1,18 @@
+
+> openfluid@ start:indexer /Users/shikharsingh/Downloads/code/canton-network/openfluid
+> cd indexer && pnpm build && pnpm start
+
+
+> @openfluid/indexer@0.1.0 build /Users/shikharsingh/Downloads/code/canton-network/openfluid/indexer
+> tsc -p tsconfig.json
+
+
+> @openfluid/indexer@0.1.0 start /Users/shikharsingh/Downloads/code/canton-network/openfluid/indexer
+> node dist/index.js
+
+OpenFluid API running on port 3000
+OpenFluid API host: 127.0.0.1
+Canton participant: http://127.0.0.1:7575
+Operator party: OpenFluidOperator::1220806fd33b82c81a36d783cb270df742763bee70a175f6bd25ab19f9baf833f54a
+ ELIFECYCLE  Command failed.
+ ELIFECYCLE  Command failed.
