@@ -1,0 +1,4 @@
+module OpenFluid.Triggers.Oracle where
+
+-- Placeholder for the oracle automation surface.
+-- Runtime trigger execution is handled outside the core contract module.

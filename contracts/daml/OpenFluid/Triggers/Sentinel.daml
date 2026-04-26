@@ -1,0 +1,4 @@
+module OpenFluid.Triggers.Sentinel where
+
+-- Placeholder for the solvency sentinel automation surface.
+-- The contract layer exposes the solvency check; the trigger runner comes later.
