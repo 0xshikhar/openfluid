@@ -1,0 +1,13 @@
+// Wait for all local instances defined in the configuration file to be running.
+nodes.all.foreach { node =>
+  node.health.wait_for_running()
+}
+
+// Bootstrap the local domain.
+bootstrap.synchronizer_local()
+
+// Connect the participant to the local sequencer.
+participant1.synchronizers.connect_local(sequencer1, alias = "da1")
+
+// Upload the OpenFluid DAR.
+participant1.dars.upload("./contracts/.daml/dist/openfluid-0.1.0.dar")
