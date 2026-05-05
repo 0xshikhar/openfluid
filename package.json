@@ -1,0 +1,44 @@
+{
+  "name": "openfluid",
+  "private": true,
+  "scripts": {
+    "build": "pnpm -r --filter='@openfluid/sdk' --filter='@openfluid/indexer' build && pnpm build:contracts",
+    "build:contracts": "cd contracts && dpm build",
+    "build:sdk": "cd sdk && pnpm build",
+    "build:indexer": "cd indexer && pnpm build",
+    "build:apps": "pnpm -r --filter='@openfluid/*-demo' build",
+
+    "typecheck": "pnpm -r typecheck",
+    "typecheck:sdk": "cd sdk && pnpm typecheck",
+    "typecheck:indexer": "cd indexer && pnpm typecheck",
+
+    "test": "pnpm -r test",
+    "test:contracts": "cd contracts && daml test",
+    "test:sdk": "cd sdk && pnpm test",
+    "test:indexer": "cd indexer && pnpm test",
+    "test:canton": "bash scripts/test-canton.sh",
+    "test:subscription": "bash scripts/test-subscription-demo.sh",
+    "check:release": "bash scripts/release-check.sh",
+
+    "lint": "pnpm -r lint",
+    "lint:apps": "pnpm -r --filter='@openfluid/*-demo' lint",
+
+    "dev": "pnpm -r --filter='@openfluid/*-demo' dev",
+    "dev:payroll": "cd apps/payroll-demo && pnpm dev",
+    "dev:subscription": "cd apps/subscription-demo && pnpm dev",
+    "dev:grants": "cd apps/grants-demo && pnpm dev",
+    "demo:payroll": "bash scripts/demo-stack.sh payroll",
+    "demo": "bash scripts/demo-stack.sh all",
+    "demo:all": "bash scripts/demo-stack.sh all",
+    "demo:subscription": "bash scripts/demo-stack.sh subscription",
+    "demo:grants": "bash scripts/demo-stack.sh grants",
+
+    "start": "pnpm -r --filter='@openfluid/*-demo' start",
+    "start:payroll": "cd apps/payroll-demo && pnpm start",
+    "start:subscription": "cd apps/subscription-demo && pnpm start",
+    "start:grants": "cd apps/grants-demo && pnpm start",
+    "start:indexer": "cd indexer && pnpm build && pnpm start",
+    "start:canton": "bash scripts/start-canton-mvp.sh"
+  },
+  "packageManager": "pnpm@10.17.1"
+}

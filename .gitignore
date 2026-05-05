@@ -1,0 +1,39 @@
+node_modules
+.env
+
+# indexer
+indexer/dist
+indexer/.daml
+
+
+# sdk
+sdk/dist
+sdk/.daml
+sdk/src/generated
+
+
+# daml
+contracts/.daml
+contracts/dist
+contracts/*.dar
+
+
+# build
+build
+
+#apps
+
+#payroll-demo
+apps/payroll-demo/.next
+apps/payroll-demo/.vercel
+apps/payroll-demo/.env.local
+
+#subscription-demo
+apps/subscription-demo/.next
+apps/subscription-demo/.vercel
+apps/subscription-demo/.env.local
+
+#grants-demo
+apps/grants-demo/.next
+apps/grants-demo/.vercel
+apps/grants-demo/.env.local

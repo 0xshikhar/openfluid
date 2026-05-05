@@ -1,0 +1,6 @@
+packages:
+  - "sdk"
+  - "indexer"
+  - "apps/payroll-demo"
+  - "apps/subscription-demo"
+  - "apps/grants-demo"

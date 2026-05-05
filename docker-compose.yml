@@ -1,0 +1,60 @@
+version: '3.8'
+
+services:
+  # Canton participant node (for development)
+  canton:
+    image: digitalasset/canton:${CANTON_VERSION:-3.4.11}
+    ports:
+      - "7575:7575"
+      - "6865:6865"
+    volumes:
+      - ./canton/data:/data
+      - ./canton/canton.conf:/canton/canton.conf
+    environment:
+      - CANTON_CONFIG=/canton/canton.conf
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7575/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    networks:
+      - openfluid
+
+  # OpenFluid Indexer
+  indexer:
+    build:
+      context: ./indexer
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - CANTON_URL=http://canton:7575
+      - CANTON_LEDGER_ID=canton
+      - CANTON_TOKEN=${CANTON_TOKEN}
+      - INDEXER_LOG_LEVEL=info
+      - CACHE_TTL_SECONDS=60
+    depends_on:
+      canton:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - openfluid
+
+  # Payroll Demo (optional)
+  payroll-demo:
+    build:
+      context: ./apps/payroll-demo
+      dockerfile: Dockerfile
+    ports:
+      - "3001:3000"
+    environment:
+      - NEXT_PUBLIC_INDEXER_URL=http://indexer:3000
+    depends_on:
+      - indexer
+    restart: unless-stopped
+    networks:
+      - openfluid
+
+networks:
+  openfluid:
+    driver: bridge
