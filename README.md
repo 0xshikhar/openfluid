@@ -15,6 +15,9 @@
   <a href="https://www.loom.com/share/d726feab41be4e90bb3179bb0de0b557">
     <img src="https://img.shields.io/badge/Demo-Watch%20Video-ff6b6b.svg" alt="Demo Video"/>
   </a>
+  <a href="https://deepwiki.com/0xshikhar/openfluid">
+    <img src="https://img.shields.io/badge/Docs-DeepWiki-informational.svg" alt="DeepWiki"/>
+  </a>
   <a href="./docs/README.md">
     <img src="https://img.shields.io/badge/Docs-Documentation-informational.svg" alt="Documentation"/>
   </a>
@@ -564,6 +567,10 @@ OpenFluid is organized as a working MVP platform:
 | [docs/IMPLEMENTATION_PHASES.md](./docs/IMPLEMENTATION_PHASES.md) | Implementation roadmap |
 | [docs/DEPLOYMENT_GUIDE.md](./docs/DEPLOYMENT_GUIDE.md) | Deployment instructions |
 | [docs/TESTING_GUIDE.md](./docs/TESTING_GUIDE.md) | Testing strategies and guides |
+
+### External Resources
+
+- [DeepWiki](https://deepwiki.com/0xshikhar/openfluid) - Interactive code visualization and exploration |
 
 ### Demo Runbooks
 
